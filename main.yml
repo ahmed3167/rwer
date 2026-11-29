@@ -1,0 +1,139 @@
+name: Fast RDP with Tailscale
+
+on:
+  workflow_dispatch:
+    inputs:
+      enable_extra_tools:
+        description: 'Install basic fast tools (7-Zip, Chrome)'
+        required: false
+        default: 'true'
+        type: choice
+        options:
+          - 'true'
+          - 'false'
+
+jobs:
+  rdp-session:
+    runs-on: windows-latest
+    timeout-minutes: 360
+
+    env:
+      RDP_USER: "RDP"
+      RDP_PASS: "Rdp@2026#Fast"
+
+    steps:
+      - name: Configure Core RDP and Performance Tuning
+        shell: pwsh
+        run: |
+          # Enable Remote Desktop and allow non-NLA clients if needed
+          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' `
+            -Name "fDenyTSConnections" -Value 0 -Force
+          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' `
+            -Name "UserAuthentication" -Value 0 -Force
+          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' `
+            -Name "SecurityLayer" -Value 0 -Force
+
+          # Open TCP port 3389 cleanly
+          netsh advfirewall firewall delete rule name="RDP-Tailscale" 2>$null | Out-Null
+          netsh advfirewall firewall add rule name="RDP-Tailscale" `
+            dir=in action=allow protocol=TCP localport=3389 | Out-Null
+
+          # Performance & UI polish (Dark mode + balanced visual responsiveness)
+          New-Item -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize' -Force | Out-Null
+          Set-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize' `
+            -Name "AppsUseLightTheme" -Value 0 -Type DWord -Force
+          Set-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize' `
+            -Name "SystemUsesLightTheme" -Value 0 -Type DWord -Force
+
+          # Stop heavy indexing/search background noise for faster RDP responsiveness
+          Stop-Service -Name "WSearch" -ErrorAction SilentlyContinue
+          Set-Service -Name "WSearch" -StartupType Disabled -ErrorAction SilentlyContinue
+
+          Restart-Service -Name TermService -Force
+
+      - name: Create Fixed RDP User
+        shell: pwsh
+        run: |
+          $user = $env:RDP_USER
+          $pass = $env:RDP_PASS
+          $securePass = ConvertTo-SecureString $pass -AsPlainText -Force
+
+          $existing = Get-LocalUser -Name $user -ErrorAction SilentlyContinue
+          if (-not $existing) {
+            New-LocalUser -Name $user -Password $securePass -PasswordNeverExpires -UserMayNotChangePassword
+          } else {
+            Set-LocalUser -Name $user -Password $securePass -PasswordNeverExpires
+          }
+
+          Add-LocalGroupMember -Group "Administrators" -Member $user -ErrorAction SilentlyContinue
+          Add-LocalGroupMember -Group "Remote Desktop Users" -Member $user -ErrorAction SilentlyContinue
+
+          if (-not (Get-LocalUser -Name $user -ErrorAction SilentlyContinue)) {
+            Write-Error "Failed to create or configure local user: $user"
+            exit 1
+          }
+
+      - name: Install Fast Essentials
+        if: ${{ inputs.enable_extra_tools == 'true' }}
+        shell: pwsh
+        run: |
+          winget install --id 7zip.7zip -e --silent --accept-package-agreements --accept-source-agreements
+          winget install --id Google.Chrome -e --silent --accept-package-agreements --accept-source-agreements
+
+      - name: Install and Connect Tailscale
+        shell: pwsh
+        run: |
+          $tsUrl = "https://pkgs.tailscale.com/stable/tailscale-latest-amd64.msi"
+          $installerPath = "$env:TEMP\tailscale-latest.msi"
+
+          Invoke-WebRequest -Uri $tsUrl -OutFile $installerPath -UseBasicParsing
+          Start-Process msiexec.exe -ArgumentList "/i", "`"$installerPath`"", "/quiet", "/norestart" -Wait
+          Remove-Item $installerPath -Force
+
+          Start-Service -Name "Tailscale" -ErrorAction SilentlyContinue
+          Start-Sleep -Seconds 3
+
+          $hostname = "gh-rdp-$env:GITHUB_RUN_ID"
+          & "$env:ProgramFiles\Tailscale\tailscale.exe" up --authkey="${{ secrets.TAILSCALE_AUTH_KEY }}" --hostname=$hostname
+
+          $tsIP = $null
+          for ($i = 0; $i -lt 15; $i++) {
+            $ipCandidate = (& "$env:ProgramFiles\Tailscale\tailscale.exe" ip -4 2>$null) | Select-Object -First 1
+            if ($ipCandidate -match '^\d{1,3}(\.\d{1,3}){3}$') {
+              $tsIP = $ipCandidate.Trim()
+              break
+            }
+            Start-Sleep -Seconds 3
+          }
+
+          if (-not $tsIP) {
+            Write-Error "Tailscale IPv4 address was not assigned."
+            exit 1
+          }
+
+          "TAILSCALE_IP=$tsIP" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      - name: Verify RDP Port Over Tailscale
+        shell: pwsh
+        run: |
+          Write-Host "Tailscale IP: $env:TAILSCALE_IP"
+          $check = Test-NetConnection -ComputerName $env:TAILSCALE_IP -Port 3389
+          if (-not $check.TcpTestSucceeded) {
+            Write-Error "RDP port 3389 is not reachable on $env:TAILSCALE_IP"
+            exit 1
+          }
+          Write-Host "RDP port 3389 is open and reachable."
+
+      - name: Keep Session Alive
+        shell: pwsh
+        run: |
+          Write-Host "========================================"
+          Write-Host "RDP Host     : $env:TAILSCALE_IP"
+          Write-Host "RDP Username : $env:RDP_USER"
+          Write-Host "RDP Password : $env:RDP_PASS"
+          Write-Host "========================================"
+
+          while ($true) {
+            Write-Host "[$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')] RDP session active..."
+            Start-Sleep -Seconds 300
+          }
