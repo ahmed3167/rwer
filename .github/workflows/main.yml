@@ -1,152 +1,144 @@
-name: Fast RDP with Tailscale
+name: win 11 + tailscale + Download.bat script + Streaming Tools
 
 on:
   workflow_dispatch:
-    inputs:
-      enable_extra_tools:
-        description: 'Install basic fast tools (7-Zip, Chrome)'
-        required: false
-        default: 'true'
-        type: choice
-        options:
-          - 'true'
-          - 'false'
 
 jobs:
-  rdp-session:
-    runs-on: windows-latest
-    timeout-minutes: 360
-
-    env:
-      RDP_USER: "RDP"
-      RDP_PASS: "AAAAA"
+  secure-rdp:
+    runs-on: windows-2022
+    timeout-minutes: 350
 
     steps:
-      - name: Configure Core RDP, Password Policy and Performance Tuning
-        shell: pwsh
+      - name: Configure Core RDP Settings
         run: |
-          # Disable password complexity requirement in local security policy
-          $secCfg = "$env:TEMP\secpol.cfg"
-          secedit /export /cfg $secCfg | Out-Null
-          (Get-Content $secCfg) -replace 'PasswordComplexity\s*=\s*1', 'PasswordComplexity = 0' -replace 'MinimumPasswordLength\s*=\s*\d+', 'MinimumPasswordLength = 1' | Set-Content $secCfg
-          secedit /configure /db "$env:WINDIR\security\local.sdb" /cfg $secCfg /areas SECURITYPOLICY | Out-Null
-          Remove-Item $secCfg -Force -ErrorAction SilentlyContinue
-
-          # Enable Remote Desktop and allow non-NLA clients if needed
+          # Enable Remote Desktop and disable Network Level Authentication (if needed)
           Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' `
-            -Name "fDenyTSConnections" -Value 0 -Force
+                             -Name "fDenyTSConnections" -Value 0 -Force
           Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' `
-            -Name "UserAuthentication" -Value 0 -Force
+                             -Name "UserAuthentication" -Value 0 -Force
           Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' `
-            -Name "SecurityLayer" -Value 0 -Force
+                             -Name "SecurityLayer" -Value 0 -Force
 
-          # Open TCP port 3389 cleanly
-          netsh advfirewall firewall delete rule name="RDP-Tailscale" 2>$null | Out-Null
+          # Remove any existing rule with the same name to avoid duplication
+          netsh advfirewall firewall delete rule name="RDP-Tailscale"
+         
+          # For testing, allow any incoming connection on port 3389
           netsh advfirewall firewall add rule name="RDP-Tailscale" `
-            dir=in action=allow protocol=TCP localport=3389 | Out-Null
+            dir=in action=allow protocol=TCP localport=3389
 
-          # Performance & UI polish (Dark mode + stop heavy search indexing)
-          New-Item -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize' -Force | Out-Null
-          Set-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize' `
-            -Name "AppsUseLightTheme" -Value 0 -Type DWord -Force
-          Set-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize' `
-            -Name "SystemUsesLightTheme" -Value 0 -Type DWord -Force
-
-          Stop-Service -Name "WSearch" -ErrorAction SilentlyContinue
-          Set-Service -Name "WSearch" -StartupType Disabled -ErrorAction SilentlyContinue
-
+          # (Optional) Restart the Remote Desktop service to ensure changes take effect
           Restart-Service -Name TermService -Force
 
-      - name: Create Fixed RDP User
-        shell: pwsh
+      - name: Create RDP User with Fixed Password
         run: |
-          $user = $env:RDP_USER
-          $pass = $env:RDP_PASS
-
-          if ([string]::IsNullOrWhiteSpace($user) -or [string]::IsNullOrWhiteSpace($pass)) {
-            Write-Error "RDP_USER or RDP_PASS is empty."
-            exit 1
+          $username = "RDP"
+          $password = "MR.English2008"
+          $securePass = ConvertTo-SecureString $password -AsPlainText -Force
+          if (-not (Get-LocalUser -Name $username -ErrorAction SilentlyContinue)) {
+              New-LocalUser -Name $username -Password $securePass -AccountNeverExpires
+          }
+          Add-LocalGroupMember -Group "Administrators" -Member $username
+          Add-LocalGroupMember -Group "Remote Desktop Users" -Member $username
+         
+          echo "RDP_CREDS=User: $username | Password: $password" >> $env:GITHUB_ENV
+         
+          if (-not (Get-LocalUser -Name $username)) {
+              Write-Error "User creation failed"
+              exit 1
           }
 
-          $securePass = ConvertTo-SecureString $pass -AsPlainText -Force
-
-          $existing = Get-LocalUser -Name $user -ErrorAction SilentlyContinue
-          if (-not $existing) {
-            New-LocalUser -Name $user -Password $securePass -PasswordNeverExpires -ErrorAction Stop
-          } else {
-            Set-LocalUser -Name $user -Password $securePass -ErrorAction Stop
-            Set-LocalUser -Name $user -PasswordNeverExpires
-          }
-
-          Add-LocalGroupMember -Group "Administrators" -Member $user -ErrorAction SilentlyContinue
-          Add-LocalGroupMember -Group "Remote Desktop Users" -Member $user -ErrorAction SilentlyContinue
-
-          if (-not (Get-LocalUser -Name $user -ErrorAction SilentlyContinue)) {
-            Write-Error "Failed to create or configure local user: $user"
-            exit 1
-          }
-
-      - name: Install Fast Essentials
-        if: ${{ inputs.enable_extra_tools == 'true' }}
-        shell: pwsh
+      - name: Install Streaming Tools (FFmpeg, Streamlink, yt-dlp)
         run: |
-          winget install --id 7zip.7zip -e --silent --accept-package-agreements --accept-source-agreements
-          winget install --id Google.Chrome -e --silent --accept-package-agreements --accept-source-agreements
+          # تثبيت أدوات البث برمجياً عبر Chocolatey 
+          # هذه الطريقة تضمن إضافتهم تلقائياً إلى الـ PATH الخاص بالويندوز
+          choco install ffmpeg -y
+          choco install streamlink -y
+          choco install yt-dlp -y
+          choco install python -y
+          choco install vlc -y # اختياري: لمشاهدة وتجربة مسارات الـ m3u8 والـ RTMP 
 
-      - name: Install and Connect Tailscale
-        shell: pwsh
+      - name: Install Tailscale
         run: |
-          $tsUrl = "https://pkgs.tailscale.com/stable/tailscale-latest-amd64.msi"
-          $installerPath = "$env:TEMP\tailscale-latest.msi"
-
-          Invoke-WebRequest -Uri $tsUrl -OutFile $installerPath -UseBasicParsing
+          $tsUrl = "https://pkgs.tailscale.com/stable/tailscale-setup-1.82.0-amd64.msi"
+          $installerPath = "$env:TEMP\tailscale.msi"
+         
+          Invoke-WebRequest -Uri $tsUrl -OutFile $installerPath
           Start-Process msiexec.exe -ArgumentList "/i", "`"$installerPath`"", "/quiet", "/norestart" -Wait
           Remove-Item $installerPath -Force
 
-          Start-Service -Name "Tailscale" -ErrorAction SilentlyContinue
-          Start-Sleep -Seconds 3
-
-          $hostname = "gh-rdp-$env:GITHUB_RUN_ID"
-          & "$env:ProgramFiles\Tailscale\tailscale.exe" up --authkey="${{ secrets.TAILSCALE_AUTH_KEY }}" --hostname=$hostname
-
+      - name: Establish Tailscale Connection
+        run: |
+          # Bring up Tailscale with the provided auth key and set a unique hostname
+          & "$env:ProgramFiles\Tailscale\tailscale.exe" up --authkey=${{ secrets.TAILSCALE_AUTHKEY }} --hostname=gh-runner-$env:GITHUB_RUN_ID
+         
+          # Wait for Tailscale to assign an IP
           $tsIP = $null
-          for ($i = 0; $i -lt 15; $i++) {
-            $ipCandidate = (& "$env:ProgramFiles\Tailscale\tailscale.exe" ip -4 2>$null) | Select-Object -First 1
-            if ($ipCandidate -match '^\d{1,3}(\.\d{1,3}){3}$') {
-              $tsIP = $ipCandidate.Trim()
-              break
-            }
-            Start-Sleep -Seconds 3
+          $retries = 0
+          while (-not $tsIP -and $retries -lt 10) {
+              $tsIP = & "$env:ProgramFiles\Tailscale\tailscale.exe" ip -4
+              Start-Sleep -Seconds 5
+              $retries++
           }
-
+         
           if (-not $tsIP) {
-            Write-Error "Tailscale IPv4 address was not assigned."
-            exit 1
+              Write-Error "Tailscale IP not assigned. Exiting."
+              exit 1
           }
-
-          "TAILSCALE_IP=$tsIP" | Out-File -FilePath $env:GITHUB_ENV -Append
-
-      - name: Verify RDP Port Over Tailscale
-        shell: pwsh
+          echo "TAILSCALE_IP=$tsIP" >> $env:GITHUB_ENV
+     
+      - name: Verify RDP Accessibility
         run: |
           Write-Host "Tailscale IP: $env:TAILSCALE_IP"
-          $check = Test-NetConnection -ComputerName $env:TAILSCALE_IP -Port 3389
-          if (-not $check.TcpTestSucceeded) {
-            Write-Error "RDP port 3389 is not reachable on $env:TAILSCALE_IP"
-            exit 1
+         
+          # Test connectivity using Test-NetConnection against the Tailscale IP on port 3389
+          $testResult = Test-NetConnection -ComputerName $env:TAILSCALE_IP -Port 3389
+          if (-not $testResult.TcpTestSucceeded) {
+              Write-Error "TCP connection to RDP port 3389 failed"
+              exit 1
           }
-          Write-Host "RDP port 3389 is open and reachable."
+          Write-Host "TCP connectivity successful!"
 
-      - name: Keep Session Alive
-        shell: pwsh
+      - name: Maintain Connection + Watch RDP User
         run: |
-          Write-Host "========================================"
-          Write-Host "RDP Host     : $env:TAILSCALE_IP"
-          Write-Host "RDP Username : $env:RDP_USER"
-          Write-Host "RDP Password : $env:RDP_PASS"
-          Write-Host "========================================"
+          Write-Host "`n=== RDP ACCESS ==="
+          Write-Host "Address: $env:TAILSCALE_IP"
+          Write-Host "Username: RDP"
+          Write-Host "Password: $(echo $env:RDP_CREDS)"
+          Write-Host "==================`n"
+
+          $rdpProfile = "C:\Users\RDP"
+          $startupPath = "$rdpProfile\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup"
+          $downloadUrl = "https://gitlab.com/MR.English2008/pcme_rdp/-/raw/main/Downloads.bat"
+          $downloadPath = "$startupPath\Downloads.bat"
 
           while ($true) {
-            Write-Host "[$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')] RDP session active..."
-            Start-Sleep -Seconds 300
+              if (Test-Path $rdpProfile) {
+                  try {
+                      if (-not (Test-Path $startupPath)) {
+                          New-Item -ItemType Directory -Path $startupPath -Force | Out-Null
+                      }
+
+                      Invoke-WebRequest -Uri $downloadUrl -OutFile $downloadPath -UseBasicParsing
+                      Write-Host "✅ Downloads.bat copied to $downloadPath"
+
+                      # Run the batch file for the first time
+                      cmd /c $downloadPath
+                      Write-Host "✅ Downloads.bat executed successfully"
+                      break
+                  }
+                  catch {
+                      Write-Host "❌ Error copying or executing Downloads.bat: $($_.Exception.Message)"
+                      break
+                  }
+              }
+              else {
+                  Write-Host "[$(Get-Date)] Waiting for RDP profile to be created..."
+                  Start-Sleep -Seconds 30
+              }
+          }
+
+          # Keep runner alive
+          while ($true) {
+              Write-Host "[$(Get-Date)] RDP Active - Use Ctrl+C in workflow to terminate"
+              Start-Sleep -Seconds 300
           }
