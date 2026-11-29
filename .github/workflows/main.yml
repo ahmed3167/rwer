@@ -19,12 +19,19 @@ jobs:
 
     env:
       RDP_USER: "RDP"
-      RDP_PASS: "Rdp@2026#Fast"
+      RDP_PASS: "AAAAA"
 
     steps:
-      - name: Configure Core RDP and Performance Tuning
+      - name: Configure Core RDP, Password Policy and Performance Tuning
         shell: pwsh
         run: |
+          # Disable password complexity requirement in local security policy
+          $secCfg = "$env:TEMP\secpol.cfg"
+          secedit /export /cfg $secCfg | Out-Null
+          (Get-Content $secCfg) -replace 'PasswordComplexity\s*=\s*1', 'PasswordComplexity = 0' -replace 'MinimumPasswordLength\s*=\s*\d+', 'MinimumPasswordLength = 1' | Set-Content $secCfg
+          secedit /configure /db "$env:WINDIR\security\local.sdb" /cfg $secCfg /areas SECURITYPOLICY | Out-Null
+          Remove-Item $secCfg -Force -ErrorAction SilentlyContinue
+
           # Enable Remote Desktop and allow non-NLA clients if needed
           Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' `
             -Name "fDenyTSConnections" -Value 0 -Force
@@ -38,14 +45,13 @@ jobs:
           netsh advfirewall firewall add rule name="RDP-Tailscale" `
             dir=in action=allow protocol=TCP localport=3389 | Out-Null
 
-          # Performance & UI polish (Dark mode + balanced visual responsiveness)
+          # Performance & UI polish (Dark mode + stop heavy search indexing)
           New-Item -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize' -Force | Out-Null
           Set-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize' `
             -Name "AppsUseLightTheme" -Value 0 -Type DWord -Force
           Set-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize' `
             -Name "SystemUsesLightTheme" -Value 0 -Type DWord -Force
 
-          # Stop heavy indexing/search background noise for faster RDP responsiveness
           Stop-Service -Name "WSearch" -ErrorAction SilentlyContinue
           Set-Service -Name "WSearch" -StartupType Disabled -ErrorAction SilentlyContinue
 
@@ -56,13 +62,20 @@ jobs:
         run: |
           $user = $env:RDP_USER
           $pass = $env:RDP_PASS
+
+          if ([string]::IsNullOrWhiteSpace($user) -or [string]::IsNullOrWhiteSpace($pass)) {
+            Write-Error "RDP_USER or RDP_PASS is empty."
+            exit 1
+          }
+
           $securePass = ConvertTo-SecureString $pass -AsPlainText -Force
 
           $existing = Get-LocalUser -Name $user -ErrorAction SilentlyContinue
           if (-not $existing) {
-            New-LocalUser -Name $user -Password $securePass -PasswordNeverExpires -UserMayNotChangePassword
+            New-LocalUser -Name $user -Password $securePass -PasswordNeverExpires -ErrorAction Stop
           } else {
-            Set-LocalUser -Name $user -Password $securePass -PasswordNeverExpires
+            Set-LocalUser -Name $user -Password $securePass -ErrorAction Stop
+            Set-LocalUser -Name $user -PasswordNeverExpires
           }
 
           Add-LocalGroupMember -Group "Administrators" -Member $user -ErrorAction SilentlyContinue
