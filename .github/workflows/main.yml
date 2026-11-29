@@ -1,4 +1,4 @@
-name: win 11 + tailscale + Download.bat script + Streaming Tools
+name: w
 
 on:
   workflow_dispatch:
